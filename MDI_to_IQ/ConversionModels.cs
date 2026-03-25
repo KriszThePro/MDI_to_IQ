@@ -15,6 +15,37 @@ internal enum OutputFormat
     Csv
 }
 
+internal enum DrmRobustnessMode
+{
+    A,
+    B,
+    C,
+    D
+}
+
+internal enum DrmOccupancy
+{
+    Khz45,
+    Khz5,
+    Khz9,
+    Khz10,
+    Khz18,
+    Khz20
+}
+
+internal enum ValidationMode
+{
+    Off,
+    Warn,
+    Strict
+}
+
+internal enum ProcessingProfile
+{
+    Mvp,
+    DrmRf
+}
+
 internal readonly record struct IqSample(float I, float Q);
 
 internal sealed class ConversionOptions
@@ -25,6 +56,11 @@ internal sealed class ConversionOptions
     public OutputFormat OutputFormat { get; init; } = OutputFormat.F32Le;
     public bool Normalize { get; init; }
     public int? SampleRate { get; init; }
+    public DrmRobustnessMode RobustnessMode { get; init; } = DrmRobustnessMode.B;
+    public DrmOccupancy Occupancy { get; init; } = DrmOccupancy.Khz10;
+    public ValidationMode ValidationMode { get; init; } = ValidationMode.Warn;
+    public ProcessingProfile Profile { get; init; } = ProcessingProfile.Mvp;
+    public IReadOnlyList<string> EnabledStreams { get; init; } = ["str0", "str1", "str2", "str3"];
 }
 
 internal sealed class ConversionResult
@@ -78,6 +114,11 @@ internal static class ArgumentParser
 
         var inputFormat = ParseInputFormat(map.TryGetValue("--input-format", out var ifv) ? ifv : "auto");
         var outputFormat = ParseOutputFormat(map.TryGetValue("--output-format", out var ofv) ? ofv : "f32le");
+        var robustnessMode = ParseRobustnessMode(map.TryGetValue("--robustness-mode", out var rbv) ? rbv : "b");
+        var occupancy = ParseOccupancy(map.TryGetValue("--occupancy", out var occv) ? occv : "10k");
+        var validationMode = ParseValidationMode(map.TryGetValue("--validation", out var vmv) ? vmv : "warn");
+        var profile = ParseProfile(map.TryGetValue("--profile", out var pfv) ? pfv : "mvp");
+        var enabledStreams = ParseEnabledStreams(map.TryGetValue("--streams", out var sv) ? sv : "str0,str1,str2,str3");
 
         int? sampleRate = null;
         if (map.TryGetValue("--sample-rate", out var srv))
@@ -90,6 +131,11 @@ internal static class ArgumentParser
             sampleRate = parsed;
         }
 
+        if (validationMode == ValidationMode.Strict && sampleRate is null)
+        {
+            throw new ArgumentException("--sample-rate is required when --validation strict is used.");
+        }
+
         return new ConversionOptions
         {
             InputPath = Path.GetFullPath(inputPath),
@@ -97,7 +143,12 @@ internal static class ArgumentParser
             InputFormat = inputFormat,
             OutputFormat = outputFormat,
             Normalize = flags.Contains("--normalize"),
-            SampleRate = sampleRate
+            SampleRate = sampleRate,
+            RobustnessMode = robustnessMode,
+            Occupancy = occupancy,
+            ValidationMode = validationMode,
+            Profile = profile,
+            EnabledStreams = enabledStreams
         };
     }
 
@@ -120,6 +171,77 @@ internal static class ArgumentParser
             "csv" => OutputFormat.Csv,
             _ => throw new ArgumentException("--output-format must be f32le, s16le, or csv.")
         };
+    }
+
+    private static DrmRobustnessMode ParseRobustnessMode(string value)
+    {
+        return value.ToLowerInvariant() switch
+        {
+            "a" => DrmRobustnessMode.A,
+            "b" => DrmRobustnessMode.B,
+            "c" => DrmRobustnessMode.C,
+            "d" => DrmRobustnessMode.D,
+            _ => throw new ArgumentException("--robustness-mode must be a, b, c, or d.")
+        };
+    }
+
+    private static DrmOccupancy ParseOccupancy(string value)
+    {
+        return value.ToLowerInvariant() switch
+        {
+            "4.5k" => DrmOccupancy.Khz45,
+            "5k" => DrmOccupancy.Khz5,
+            "9k" => DrmOccupancy.Khz9,
+            "10k" => DrmOccupancy.Khz10,
+            "18k" => DrmOccupancy.Khz18,
+            "20k" => DrmOccupancy.Khz20,
+            _ => throw new ArgumentException("--occupancy must be 4.5k, 5k, 9k, 10k, 18k, or 20k.")
+        };
+    }
+
+    private static ValidationMode ParseValidationMode(string value)
+    {
+        return value.ToLowerInvariant() switch
+        {
+            "off" => ValidationMode.Off,
+            "warn" => ValidationMode.Warn,
+            "strict" => ValidationMode.Strict,
+            _ => throw new ArgumentException("--validation must be off, warn, or strict.")
+        };
+    }
+
+    private static ProcessingProfile ParseProfile(string value)
+    {
+        return value.ToLowerInvariant() switch
+        {
+            "mvp" => ProcessingProfile.Mvp,
+            "drm-rf" => ProcessingProfile.DrmRf,
+            _ => throw new ArgumentException("--profile must be mvp or drm-rf.")
+        };
+    }
+
+    private static IReadOnlyList<string> ParseEnabledStreams(string value)
+    {
+        var streamSet = value
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(s => s.ToLowerInvariant())
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+        if (streamSet.Length == 0)
+        {
+            throw new ArgumentException("--streams must contain at least one stream tag (str0,str1,str2,str3).");
+        }
+
+        foreach (var stream in streamSet)
+        {
+            if (stream is not ("str0" or "str1" or "str2" or "str3"))
+            {
+                throw new ArgumentException("--streams values must be from str0,str1,str2,str3.");
+            }
+        }
+
+        return streamSet;
     }
 }
 
