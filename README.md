@@ -9,6 +9,7 @@ Small .NET CLI tool that converts `.mdi` files into IQ sample files.
 - Binary interleaved `float32` IQ (`f32le`)
 - Optional fixed header skipping with `--header-bytes`
 - Optional output normalization (`--normalize`)
+- Safer `auto` mode: text is only accepted when enough valid IQ lines are parsed, otherwise binary alignment candidates are tried
 
 Because `.mdi` is not a universal standard, you may need to set `--input-format` and `--header-bytes` for your device's exact layout.
 

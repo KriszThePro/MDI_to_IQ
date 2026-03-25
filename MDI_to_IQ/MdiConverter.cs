@@ -78,29 +78,109 @@ internal static class MdiConverter
     {
         if (LooksLikeText(raw))
         {
-            return new ParseResult(ParseText(raw), InputFormat.Text, 0, "Auto-detected text-based IQ data.");
+            var textProbe = ProbeTextConfidence(raw);
+            if (textProbe.IsConfident)
+            {
+                return new ParseResult(textProbe.Samples, InputFormat.Text, 0, "Auto-detected text-based IQ data.");
+            }
         }
 
-        var headerBytes = configuredHeaderBytes;
-        if (headerBytes == 0)
+        var headersToTry = GetHeaderCandidates(raw, configuredHeaderBytes);
+
+        foreach (var headerBytes in headersToTry)
         {
-            headerBytes = GuessHeaderBytes(raw);
+            var f32Candidates = (raw.Length - headerBytes) / 8;
+            if (f32Candidates > 0 && (raw.Length - headerBytes) % 8 == 0 && LooksLikeReasonableFloatData(raw, headerBytes))
+            {
+                return new ParseResult(ParseF32(raw, headerBytes), InputFormat.F32Le, headerBytes, "Auto-detected binary float32 IQ data.");
+            }
         }
 
-        var f32Candidates = (raw.Length - headerBytes) / 8;
-        var s16Candidates = (raw.Length - headerBytes) / 4;
-
-        if (f32Candidates > 0 && (raw.Length - headerBytes) % 8 == 0 && LooksLikeReasonableFloatData(raw, headerBytes))
+        foreach (var headerBytes in headersToTry)
         {
-            return new ParseResult(ParseF32(raw, headerBytes), InputFormat.F32Le, headerBytes, "Auto-detected binary float32 IQ data.");
-        }
-
-        if (s16Candidates > 0 && (raw.Length - headerBytes) % 4 == 0)
-        {
-            return new ParseResult(ParseS16(raw, headerBytes), InputFormat.S16Le, headerBytes, "Auto-detected binary int16 IQ data.");
+            var s16Candidates = (raw.Length - headerBytes) / 4;
+            if (s16Candidates > 0 && (raw.Length - headerBytes) % 4 == 0)
+            {
+                return new ParseResult(ParseS16(raw, headerBytes), InputFormat.S16Le, headerBytes, "Auto-detected binary int16 IQ data.");
+            }
         }
 
         throw new InvalidDataException("Auto-detection failed. Try --input-format text|s16le|f32le and/or --header-bytes N.");
+    }
+
+    private static List<int> GetHeaderCandidates(byte[] raw, int configuredHeaderBytes)
+    {
+        if (configuredHeaderBytes > 0)
+        {
+            return [configuredHeaderBytes];
+        }
+
+        var candidates = new List<int> { 0 };
+        var guessed = GuessHeaderBytes(raw);
+        if (guessed > 0 && guessed < raw.Length)
+        {
+            candidates.Add(guessed);
+        }
+
+        var f32Alignment = raw.Length % 8;
+        if (f32Alignment > 0)
+        {
+            candidates.Add(f32Alignment);
+        }
+
+        var s16Alignment = raw.Length % 4;
+        if (s16Alignment > 0)
+        {
+            candidates.Add(s16Alignment);
+        }
+
+        return candidates
+            .Where(h => h >= 0 && h < raw.Length)
+            .Distinct()
+            .OrderBy(h => h)
+            .ToList();
+    }
+
+    private static TextProbeResult ProbeTextConfidence(byte[] raw)
+    {
+        var text = Encoding.UTF8.GetString(raw);
+        var lines = text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        var samples = new List<IqSample>(Math.Min(lines.Length, 4096));
+        var candidateLineCount = 0;
+
+        foreach (var line in lines)
+        {
+            if (line.StartsWith("#", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var parts = line.Split([',', ';', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (parts.Length < 2)
+            {
+                continue;
+            }
+
+            candidateLineCount++;
+
+            if (!float.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var iVal) ||
+                !float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var qVal))
+            {
+                continue;
+            }
+
+            samples.Add(new IqSample(iVal, qVal));
+
+            if (candidateLineCount >= 4096)
+            {
+                break;
+            }
+        }
+
+        var parseRatio = candidateLineCount == 0 ? 0.0 : (double)samples.Count / candidateLineCount;
+        var isConfident = samples.Count >= 64 && parseRatio >= 0.5;
+        return new TextProbeResult(samples, isConfident);
     }
 
     private static int GuessHeaderBytes(byte[] raw)
@@ -351,6 +431,7 @@ internal static class MdiConverter
     }
 
     private sealed record ParseResult(List<IqSample> Samples, InputFormat DetectedFormat, int HeaderBytesSkipped, string? Warning);
+    private sealed record TextProbeResult(List<IqSample> Samples, bool IsConfident);
 }
 
 

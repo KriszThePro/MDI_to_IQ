@@ -20,3 +20,8 @@
 .DS_Store
 Thumbs.db
 
+# Local conversion probes
+__TEST_FILES__/probe.*
+__TEST_FILES__/*.iq
+__TEST_FILES__/*.iq.json
+
