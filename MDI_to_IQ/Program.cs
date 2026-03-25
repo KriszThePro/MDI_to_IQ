@@ -64,9 +64,8 @@ class Program
         Console.WriteLine("  --output <path>        Output IQ file path");
         Console.WriteLine();
         Console.WriteLine("Options:");
-        Console.WriteLine("  --input-format <auto,text,s16le,f32le>   Input sample format (default: auto)");
+        Console.WriteLine("  --input-format <auto,etsi-mdi>   Input sample format (default: auto)");
         Console.WriteLine("  --output-format <f32le,s16le,csv>        Output sample format (default: f32le)");
-        Console.WriteLine("  --header-bytes <N>      Number of bytes to skip before samples (default: 0)");
         Console.WriteLine("  --normalize             Normalize peak amplitude to 1.0");
         Console.WriteLine("  --sample-rate <Hz>      Sample rate stored in metadata sidecar");
         Console.WriteLine("  --self-test             Run built-in synthetic conversion test");

@@ -4,14 +4,13 @@ Small .NET CLI tool that converts `.mdi` files into IQ sample files.
 
 ## What this converter supports
 
-- Text `.mdi` containing `I,Q` (or whitespace/semicolon separated) pairs
-- Binary interleaved `int16` IQ (`s16le`)
-- Binary interleaved `float32` IQ (`f32le`)
-- Optional fixed header skipping with `--header-bytes`
+- ETSI TS 102 820 MDI packet streams (`etsi-mdi`) with `str0..str3` TAG payload extraction
 - Optional output normalization (`--normalize`)
-- Safer `auto` mode: text is only accepted when enough valid IQ lines are parsed, otherwise binary alignment candidates are tried
+- `auto` mode is ETSI-focused and detects AF/TAG MDI streams
 
-Because `.mdi` is not a universal standard, you may need to set `--input-format` and `--header-bytes` for your device's exact layout.
+Use `--input-format etsi-mdi` for explicit ETSI conversion, or `auto` for detection.
+
+Note: ETSI DRM MDI streams are multiplex transport data, not native RF IQ. In `etsi-mdi` (or `auto` when detected), this tool currently generates an MVP synthetic IQ stream by mapping extracted `str0..str3` payload bits to QPSK symbols.
 
 ## Build
 
@@ -25,10 +24,16 @@ dotnet build .\MDI_to_IQ.sln
 dotnet run --project .\MDI_to_IQ\MDI_to_IQ.csproj -- --input .\input.mdi --output .\output.iq
 ```
 
-Explicit format example:
+Explicit ETSI format example:
 
 ```powershell
-dotnet run --project .\MDI_to_IQ\MDI_to_IQ.csproj -- --input .\input.mdi --output .\output.iq --input-format s16le --header-bytes 64 --output-format f32le --normalize --sample-rate 2000000
+dotnet run --project .\MDI_to_IQ\MDI_to_IQ.csproj -- --input .\__TEST_FILES__\mf.pcap.kimenet.mdi --output .\output_etsi.iq --input-format etsi-mdi --output-format f32le
+```
+
+Auto-detect ETSI example:
+
+```powershell
+dotnet run --project .\MDI_to_IQ\MDI_to_IQ.csproj -- --input .\__TEST_FILES__\mf.pcap.kimenet.mdi --output .\output_auto.iq --input-format auto --output-format f32le
 ```
 
 CSV output example:
@@ -43,5 +48,5 @@ dotnet run --project .\MDI_to_IQ\MDI_to_IQ.csproj -- --input .\input.mdi --outpu
 dotnet run --project .\MDI_to_IQ\MDI_to_IQ.csproj -- --self-test
 ```
 
-The converter writes a sidecar metadata file next to output (for example `output.iq.json`).
+The converter writes a sidecar metadata file next to output (for example `output.iq.json`). In MVP mode, ETSI payload bits are mapped to synthetic QPSK-like IQ symbols.
 

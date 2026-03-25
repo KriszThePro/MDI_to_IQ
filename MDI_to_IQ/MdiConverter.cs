@@ -67,283 +67,151 @@ internal static class MdiConverter
     {
         return options.InputFormat switch
         {
-            InputFormat.Text => new ParseResult(ParseText(raw), InputFormat.Text, options.HeaderBytes, null),
-            InputFormat.S16Le => new ParseResult(ParseS16(raw, options.HeaderBytes), InputFormat.S16Le, options.HeaderBytes, null),
-            InputFormat.F32Le => new ParseResult(ParseF32(raw, options.HeaderBytes), InputFormat.F32Le, options.HeaderBytes, null),
-            _ => ParseAuto(raw, options.HeaderBytes)
+            InputFormat.EtsiMdi => new ParseResult(ParseEtsiMdiToIq(raw), InputFormat.EtsiMdi, 0, "ETSI MDI payload was mapped to synthetic IQ symbols (MVP mode)."),
+            _ => ParseAuto(raw)
         };
     }
 
-    private static ParseResult ParseAuto(byte[] raw, int configuredHeaderBytes)
+    private static ParseResult ParseAuto(byte[] raw)
     {
-        if (LooksLikeText(raw))
+        if (LooksLikeEtsiMdi(raw))
         {
-            var textProbe = ProbeTextConfidence(raw);
-            if (textProbe.IsConfident)
-            {
-                return new ParseResult(textProbe.Samples, InputFormat.Text, 0, "Auto-detected text-based IQ data.");
-            }
+            return new ParseResult(
+                ParseEtsiMdiToIq(raw),
+                InputFormat.EtsiMdi,
+                0,
+                "Auto-detected ETSI MDI stream; payload mapped to synthetic IQ symbols (MVP mode).");
         }
 
-        var headersToTry = GetHeaderCandidates(raw, configuredHeaderBytes);
-
-        foreach (var headerBytes in headersToTry)
-        {
-            var f32Candidates = (raw.Length - headerBytes) / 8;
-            if (f32Candidates > 0 && (raw.Length - headerBytes) % 8 == 0 && LooksLikeReasonableFloatData(raw, headerBytes))
-            {
-                return new ParseResult(ParseF32(raw, headerBytes), InputFormat.F32Le, headerBytes, "Auto-detected binary float32 IQ data.");
-            }
-        }
-
-        foreach (var headerBytes in headersToTry)
-        {
-            var s16Candidates = (raw.Length - headerBytes) / 4;
-            if (s16Candidates > 0 && (raw.Length - headerBytes) % 4 == 0)
-            {
-                return new ParseResult(ParseS16(raw, headerBytes), InputFormat.S16Le, headerBytes, "Auto-detected binary int16 IQ data.");
-            }
-        }
-
-        throw new InvalidDataException("Auto-detection failed. Try --input-format text|s16le|f32le and/or --header-bytes N.");
+        throw new InvalidDataException("Auto-detection failed. Supported input is ETSI MDI packet stream (use --input-format etsi-mdi).");
     }
 
-    private static List<int> GetHeaderCandidates(byte[] raw, int configuredHeaderBytes)
+    private static List<IqSample> ParseEtsiMdiToIq(byte[] raw)
     {
-        if (configuredHeaderBytes > 0)
+        var normalized = NormalizeEtsiProbeBytes(raw);
+        var streamPayload = ExtractEtsiStreamPayload(normalized);
+        if (streamPayload.Length == 0)
         {
-            return [configuredHeaderBytes];
+            throw new InvalidDataException("ETSI MDI stream detected, but no str0..str3 TAG payload was extracted.");
         }
 
-        var candidates = new List<int> { 0 };
-        var guessed = GuessHeaderBytes(raw);
-        if (guessed > 0 && guessed < raw.Length)
-        {
-            candidates.Add(guessed);
-        }
-
-        var f32Alignment = raw.Length % 8;
-        if (f32Alignment > 0)
-        {
-            candidates.Add(f32Alignment);
-        }
-
-        var s16Alignment = raw.Length % 4;
-        if (s16Alignment > 0)
-        {
-            candidates.Add(s16Alignment);
-        }
-
-        return candidates
-            .Where(h => h >= 0 && h < raw.Length)
-            .Distinct()
-            .OrderBy(h => h)
-            .ToList();
+        return MapBitsToQpskSymbols(streamPayload);
     }
 
-    private static TextProbeResult ProbeTextConfidence(byte[] raw)
+    private static byte[] NormalizeEtsiProbeBytes(byte[] raw)
     {
-        var text = Encoding.UTF8.GetString(raw);
-        var lines = text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-        var samples = new List<IqSample>(Math.Min(lines.Length, 4096));
-        var candidateLineCount = 0;
-
-        foreach (var line in lines)
+        var dotCount = 0;
+        for (var i = 0; i < raw.Length; i++)
         {
-            if (line.StartsWith("#", StringComparison.Ordinal))
+            if (raw[i] == (byte)'.')
             {
-                continue;
+                dotCount++;
             }
+        }
 
-            var parts = line.Split([',', ';', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            if (parts.Length < 2)
-            {
-                continue;
-            }
+        // Some captures are exported with zero bytes visualized as '.'; convert back for TAG-length parsing.
+        var dotRatio = (double)dotCount / raw.Length;
+        if (dotRatio < 0.25)
+        {
+            return raw;
+        }
 
-            candidateLineCount++;
+        var restored = new byte[raw.Length];
+        for (var i = 0; i < raw.Length; i++)
+        {
+            restored[i] = raw[i] == (byte)'.' ? (byte)0 : raw[i];
+        }
 
-            if (!float.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var iVal) ||
-                !float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var qVal))
-            {
-                continue;
-            }
+        return restored;
+    }
 
-            samples.Add(new IqSample(iVal, qVal));
+    private static byte[] ExtractEtsiStreamPayload(byte[] raw)
+    {
+        var output = new List<byte>(Math.Min(raw.Length, 1_048_576));
+        foreach (var tag in EtsiMscTags)
+        {
+            AppendTagValues(raw, tag, output);
+        }
 
-            if (candidateLineCount >= 4096)
+        return output.ToArray();
+    }
+
+    private static void AppendTagValues(byte[] raw, string tagName, List<byte> output)
+    {
+        var tagBytes = Encoding.ASCII.GetBytes(tagName);
+        var offset = 0;
+
+        while (offset <= raw.Length - 8)
+        {
+            var idx = raw.AsSpan(offset).IndexOf(tagBytes);
+            if (idx < 0)
             {
                 break;
             }
-        }
 
-        var parseRatio = candidateLineCount == 0 ? 0.0 : (double)samples.Count / candidateLineCount;
-        var isConfident = samples.Count >= 64 && parseRatio >= 0.5;
-        return new TextProbeResult(samples, isConfident);
+            idx += offset;
+            var lengthBits = BinaryPrimitives.ReadUInt32BigEndian(raw.AsSpan(idx + 4, 4));
+            if (lengthBits == 0)
+            {
+                offset = idx + 4;
+                continue;
+            }
+
+            var lengthBytes = checked((int)((lengthBits + 7u) / 8u));
+            var payloadStart = idx + 8;
+            if (lengthBytes < 0 || payloadStart > raw.Length || payloadStart + lengthBytes > raw.Length)
+            {
+                offset = idx + 1;
+                continue;
+            }
+
+            output.AddRange(raw.AsSpan(payloadStart, lengthBytes).ToArray());
+            offset = payloadStart + lengthBytes;
+        }
     }
 
-    private static int GuessHeaderBytes(byte[] raw)
+    private static List<IqSample> MapBitsToQpskSymbols(byte[] payload)
     {
-        var markers = new[] { "DATA", "data", "IQ", "iq" };
-        foreach (var marker in markers)
+        var samples = new List<IqSample>(payload.Length * 4);
+        const float amp = 0.70710677f;
+
+        foreach (var b in payload)
         {
-            var markerBytes = Encoding.ASCII.GetBytes(marker);
-            var idx = raw.AsSpan().IndexOf(markerBytes);
-            if (idx >= 0)
+            for (var shift = 6; shift >= 0; shift -= 2)
             {
-                var candidate = idx + markerBytes.Length;
-                var aligned = candidate + ((4 - (candidate % 4)) % 4);
-                if (aligned < raw.Length)
+                var bits = (b >> shift) & 0x03;
+                samples.Add(bits switch
                 {
-                    return aligned;
-                }
+                    0 => new IqSample(amp, amp),
+                    1 => new IqSample(-amp, amp),
+                    2 => new IqSample(amp, -amp),
+                    _ => new IqSample(-amp, -amp)
+                });
             }
         }
 
-        return 0;
+        return samples;
     }
 
-    private static bool LooksLikeText(byte[] raw)
+    private static bool LooksLikeEtsiMdi(byte[] raw)
     {
-        var inspect = Math.Min(raw.Length, 4096);
-        var printable = 0;
-        var delimiters = 0;
-
-        for (var i = 0; i < inspect; i++)
-        {
-            var b = raw[i];
-            if (b is 9 or 10 or 13 || (b >= 32 && b <= 126))
-            {
-                printable++;
-            }
-
-            if (b is (byte)',' or (byte)';' or (byte)' ' or (byte)'\t' or (byte)'\n')
-            {
-                delimiters++;
-            }
-        }
-
-        if (inspect == 0)
+        if (raw.Length < 32)
         {
             return false;
         }
 
-        var printableRatio = (double)printable / inspect;
-        var delimiterRatio = (double)delimiters / inspect;
-        return printableRatio > 0.95 && delimiterRatio > 0.08;
-    }
-
-    private static bool LooksLikeReasonableFloatData(byte[] raw, int headerBytes)
-    {
-        var payload = raw.Length - headerBytes;
-        if (payload < 8 || payload % 8 != 0)
+        // AF + TAG container signature from ETSI TS 102 820 / TS 102 821 streams.
+        if (raw[0] != (byte)'A' || raw[1] != (byte)'F')
         {
             return false;
         }
 
-        var samplePairs = Math.Min(payload / 8, 10000);
-        var finiteCount = 0;
-
-        for (var i = 0; i < samplePairs; i++)
-        {
-            var baseIx = headerBytes + i * 8;
-            var iVal = BitConverter.ToSingle(raw, baseIx);
-            var qVal = BitConverter.ToSingle(raw, baseIx + 4);
-
-            if (float.IsFinite(iVal) && float.IsFinite(qVal) && Math.Abs(iVal) <= 1_000_000f && Math.Abs(qVal) <= 1_000_000f)
-            {
-                finiteCount++;
-            }
-        }
-
-        return samplePairs > 0 && ((double)finiteCount / samplePairs) > 0.98;
+        var ascii = Encoding.ASCII.GetString(raw, 0, Math.Min(raw.Length, 8192));
+        return ascii.Contains("*ptr", StringComparison.Ordinal) &&
+               ascii.Contains("DMDI", StringComparison.Ordinal) &&
+               ascii.Contains("dlfc", StringComparison.Ordinal);
     }
 
-    private static List<IqSample> ParseS16(byte[] raw, int headerBytes)
-    {
-        if (headerBytes >= raw.Length)
-        {
-            throw new InvalidDataException("Header bytes exceed input file size.");
-        }
-
-        var payload = raw.Length - headerBytes;
-        if (payload % 4 != 0)
-        {
-            throw new InvalidDataException("s16le payload size must be divisible by 4 (I and Q int16). Use --header-bytes to fix alignment.");
-        }
-
-        var sampleCount = payload / 4;
-        var samples = new List<IqSample>(sampleCount);
-
-        for (var i = 0; i < sampleCount; i++)
-        {
-            var baseIx = headerBytes + i * 4;
-            var iRaw = BinaryPrimitives.ReadInt16LittleEndian(raw.AsSpan(baseIx, 2));
-            var qRaw = BinaryPrimitives.ReadInt16LittleEndian(raw.AsSpan(baseIx + 2, 2));
-            samples.Add(new IqSample(iRaw / 32768f, qRaw / 32768f));
-        }
-
-        return samples;
-    }
-
-    private static List<IqSample> ParseF32(byte[] raw, int headerBytes)
-    {
-        if (headerBytes >= raw.Length)
-        {
-            throw new InvalidDataException("Header bytes exceed input file size.");
-        }
-
-        var payload = raw.Length - headerBytes;
-        if (payload % 8 != 0)
-        {
-            throw new InvalidDataException("f32le payload size must be divisible by 8 (I and Q float32). Use --header-bytes to fix alignment.");
-        }
-
-        var sampleCount = payload / 8;
-        var samples = new List<IqSample>(sampleCount);
-
-        for (var i = 0; i < sampleCount; i++)
-        {
-            var baseIx = headerBytes + i * 8;
-            var iRaw = BitConverter.ToSingle(raw, baseIx);
-            var qRaw = BitConverter.ToSingle(raw, baseIx + 4);
-            samples.Add(new IqSample(iRaw, qRaw));
-        }
-
-        return samples;
-    }
-
-    private static List<IqSample> ParseText(byte[] raw)
-    {
-        var text = Encoding.UTF8.GetString(raw);
-        var lines = text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var samples = new List<IqSample>(lines.Length);
-
-        foreach (var line in lines)
-        {
-            if (line.StartsWith("#", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            var parts = line.Split([',', ';', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            if (parts.Length < 2)
-            {
-                continue;
-            }
-
-            if (!float.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var iVal) ||
-                !float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var qVal))
-            {
-                continue;
-            }
-
-            samples.Add(new IqSample(iVal, qVal));
-        }
-
-        return samples;
-    }
 
     private static void Normalize(List<IqSample> samples)
     {
@@ -431,7 +299,7 @@ internal static class MdiConverter
     }
 
     private sealed record ParseResult(List<IqSample> Samples, InputFormat DetectedFormat, int HeaderBytesSkipped, string? Warning);
-    private sealed record TextProbeResult(List<IqSample> Samples, bool IsConfident);
+    private static readonly string[] EtsiMscTags = ["str0", "str1", "str2", "str3"];
 }
 
 

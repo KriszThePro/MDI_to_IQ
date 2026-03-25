@@ -5,9 +5,7 @@ namespace MDI_to_IQ;
 internal enum InputFormat
 {
     Auto,
-    Text,
-    S16Le,
-    F32Le
+    EtsiMdi
 }
 
 internal enum OutputFormat
@@ -25,7 +23,6 @@ internal sealed class ConversionOptions
     public required string OutputPath { get; init; }
     public InputFormat InputFormat { get; init; } = InputFormat.Auto;
     public OutputFormat OutputFormat { get; init; } = OutputFormat.F32Le;
-    public int HeaderBytes { get; init; } = 0;
     public bool Normalize { get; init; }
     public int? SampleRate { get; init; }
 }
@@ -82,15 +79,6 @@ internal static class ArgumentParser
         var inputFormat = ParseInputFormat(map.TryGetValue("--input-format", out var ifv) ? ifv : "auto");
         var outputFormat = ParseOutputFormat(map.TryGetValue("--output-format", out var ofv) ? ofv : "f32le");
 
-        var headerBytes = 0;
-        if (map.TryGetValue("--header-bytes", out var hbv))
-        {
-            if (!int.TryParse(hbv, NumberStyles.Integer, CultureInfo.InvariantCulture, out headerBytes) || headerBytes < 0)
-            {
-                throw new ArgumentException("--header-bytes must be a non-negative integer.");
-            }
-        }
-
         int? sampleRate = null;
         if (map.TryGetValue("--sample-rate", out var srv))
         {
@@ -108,7 +96,6 @@ internal static class ArgumentParser
             OutputPath = Path.GetFullPath(outputPath),
             InputFormat = inputFormat,
             OutputFormat = outputFormat,
-            HeaderBytes = headerBytes,
             Normalize = flags.Contains("--normalize"),
             SampleRate = sampleRate
         };
@@ -119,10 +106,8 @@ internal static class ArgumentParser
         return value.ToLowerInvariant() switch
         {
             "auto" => InputFormat.Auto,
-            "text" => InputFormat.Text,
-            "s16le" => InputFormat.S16Le,
-            "f32le" => InputFormat.F32Le,
-            _ => throw new ArgumentException("--input-format must be auto, text, s16le, or f32le.")
+            "etsi-mdi" => InputFormat.EtsiMdi,
+            _ => throw new ArgumentException("--input-format must be auto or etsi-mdi.")
         };
     }
 
